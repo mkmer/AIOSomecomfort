@@ -220,7 +220,9 @@ class AIOSomeComfort(object):
         url = f"{self._baseurl}/portal/Location/GetLocationListData/"
         for page in range(1, 5):  # pages 1 - 4
             params = {"page": page, "filter": ""}
-            resp = await self._session.post(url, params=params, headers=self._headers)
+            resp = await self._session.post(
+                url, params=params, timeout=self._timeout, headers=self._headers
+            )
             self._update_auth_cookie(resp)
 
             if resp.status == 401:
