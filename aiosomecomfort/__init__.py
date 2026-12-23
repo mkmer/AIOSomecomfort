@@ -145,7 +145,7 @@ class AIOSomeComfort(object):
             _LOG.error("Login null cookie - site may be down")
             self._set_null_count()
 
-            raise AuthError(f"Null cookie connection error {resp2.status}")
+            raise NullCookieError(f"Null cookie connection error {resp2.status}")
 
         if resp2.status == 401:
             _LOG.error(
