@@ -5,6 +5,7 @@ import logging
 import urllib.parse as urllib
 import aiohttp
 from yarl import URL
+from . import _logsafe
 from .location import Location
 from .exceptions import *
 
@@ -83,7 +84,9 @@ class AIOSomeComfort(object):
         component, causing the cookie to be stored under the wrong scope.
         """
         cookies = resp.cookies
-        _LOG.debug("Cookies: %s", cookies)
+        summary = _logsafe.cookies(resp, AUTH_COOKIE)
+        if summary is not None:
+            _LOG.debug("Cookies in response: %s", summary)
         if AUTH_COOKIE in cookies:
             cookies[AUTH_COOKIE]["expires"] = ""
             self._session.cookie_jar.update_cookies(
@@ -182,8 +185,11 @@ class AIOSomeComfort(object):
         # API sends a null cookie if really want it to expire
         self._update_auth_cookie(resp)
 
-        req = args[0].replace(self._baseurl, "")
-        _LOG.debug("request json response %s with payload %s", resp, await resp.text())
+        req = _logsafe.safe_path(args[0])
+        summary = _logsafe.describe(method, req, resp)
+        _LOG.debug(
+            "request json response %s with payload %s", summary, await resp.text()
+        )
         if resp.status == 200 and (
             resp.content_type in ["application/json", "application/octet-stream"]
         ):
@@ -201,12 +207,16 @@ class AIOSomeComfort(object):
             raise UnauthorizedError("403 Error at update (Key Expired?).")
 
         if resp.status in [500, 502, 503] or len(resp.history) > 0:
-            _LOG.error("Service Unavailable %s, %s.", resp.status, resp.history)
+            _LOG.error(
+                "Service Unavailable %s, %s.", resp.status, _logsafe.redirects(resp)
+            )
             raise ConnectionError(f"Service Unavailable {resp.status}.")
 
         # Some other non 200 status or 200 but not json.
         _LOG.info("API returned %s from %s request", resp.status, req)
-        _LOG.debug("request json response %s with payload %s", resp, await resp.text())
+        _LOG.debug(
+            "request json response %s with payload %s", summary, await resp.text()
+        )
         raise UnexpectedResponse(f"API returned {resp.status}, {req}")
 
     async def _get_json(self, *args, **kwargs) -> str | None:
@@ -237,7 +247,7 @@ class AIOSomeComfort(object):
                 _LOG.error(
                     "Service unavailable fetching locations %s, %s.",
                     resp.status,
-                    resp.history,
+                    _logsafe.redirects(resp),
                 )
                 raise ConnectionError(
                     f"Service unavailable fetching locations {resp.status}."
@@ -297,7 +307,7 @@ class AIOSomeComfort(object):
         _LOG.debug("Sending Data: %s", data)
         url = f"{self._baseurl}/portal/Device/SubmitControlScreenChanges"
         result = await self._post_json(url, json=data)
-        _LOG.debug("Received setting response %s", result)
+        _LOG.debug("Received setting response %s", _logsafe.loggable(result))
         if result is None or result.get("success") != 1:
             raise APIError("API rejected thermostat settings")
 
