@@ -14,6 +14,10 @@ class AuthError(SomeComfortError):
     """SomeComfort Authentication Error."""
 
 
+class NullCookieError(AuthError):
+    """SomeComfort null auth cookie error."""
+
+
 class APIError(SomeComfortError):
     """SomeComfort General API error."""
 
