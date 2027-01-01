@@ -1,4 +1,8 @@
+import os
+
 from setuptools import setup
+
+version = os.environ.get("PACKAGE_VERSION") or "0.0.41"
 
 install_requires = list(val.strip() for val in open("requirements.txt"))
 tests_require = list(val.strip() for val in open("test_requirements.txt"))
@@ -8,7 +12,7 @@ with open("README.rst", "r") as fh:
 
 setup(
     name="AIOSomecomfort",
-    version="0.0.41",
+    version=version,
     description="A client for Honeywell's US-based cloud devices",
     license="MIT",
     long_description=long_description,
@@ -16,7 +20,7 @@ setup(
     author="Mike Kasper",
     author_email="m_kasper@sbcglobal.net",
     url="https://github.com/mkmer/AIOSomecomfort",
-    download_url="https://github.com/mkmer/AIOSomecomfort/archive/refs/tags/0.0.41.tar.gz",
+    download_url=f"https://github.com/mkmer/AIOSomecomfort/archive/refs/tags/{version}.tar.gz",
     packages=["aiosomecomfort"],
     classifiers=[
         "Development Status :: 4 - Beta",
