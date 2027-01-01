@@ -64,7 +64,8 @@ class Device(object):
                 f"Rate limit on login: Waiting {self._client.next_login - datetime.datetime.now(datetime.timezone.utc)}"
             )
         data = await self._client.get_thermostat_data(self.deviceid)
-        _LOG.debug("Refresh data %s", _logsafe.loggable(data))
+        if _LOG.isEnabledFor(logging.DEBUG):
+            _LOG.debug("Refresh data %s", _logsafe.loggable(data))
         latest = data.get("latestData") if isinstance(data, dict) else None
         live = (
             isinstance(data, dict)
