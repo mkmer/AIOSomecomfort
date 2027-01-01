@@ -170,6 +170,42 @@ class TestDeviceProperties(unittest.TestCase):
         self.assertEqual(device.dehumidifier_setpoint, 55)
         self.assertEqual(device.dehumidifier_mode, 0)
 
+    def test_homeassistant_compat_raw_data_keys(self):
+        """raw_ui_data, raw_fan_data, raw_dr_data, and _data expose HA-expected keys."""
+        payload = _sample_device_payload(
+            status="Temporary",
+            next_time="2000-01-01T14:30:00",
+            fan_running=True,
+        )
+        payload["drEvents"] = [{"eventID": 1, "phase": "NotStarted"}]
+        device = Device.from_api_data(None, None, payload)
+
+        ui = device.raw_ui_data
+        self.assertTrue(ui["SwitchOffAllowed"])
+        self.assertTrue(ui["SwitchAutoAllowed"])
+        self.assertTrue(ui["SwitchCoolAllowed"])
+        self.assertTrue(ui["SwitchHeatAllowed"])
+        self.assertFalse(ui["SwitchEmergencyHeatAllowed"])
+        self.assertEqual(ui["CoolLowerSetptLimit"], 75.0)
+        self.assertEqual(ui["CoolUpperSetptLimit"], 99.0)
+        self.assertEqual(ui["HeatLowerSetptLimit"], 40.0)
+        self.assertEqual(ui["HeatUpperSetptLimit"], 76.0)
+        self.assertEqual(ui["StatusHeat"], 1)
+        self.assertEqual(ui["StatusCool"], 1)
+        self.assertEqual(ui["HeatNextPeriod"], 58)
+        self.assertEqual(ui["CoolNextPeriod"], 58)
+
+        fan = device.raw_fan_data
+        self.assertTrue(fan["fanModeAutoAllowed"])
+        self.assertTrue(fan["fanModeOnAllowed"])
+        self.assertTrue(fan["fanModeCirculateAllowed"])
+        self.assertTrue(fan["fanModeFollowScheduleAllowed"])
+        self.assertTrue(fan["fanIsRunning"])
+
+        self.assertTrue(device._data.get("hasFan"))
+        self.assertFalse(device._data.get("canControlHumidification"))
+        self.assertEqual(device.raw_dr_data.get("Phase"), "NotStarted")
+
 
 class TestDeviceControls(unittest.IsolatedAsyncioTestCase):
     """Tests for async control setters sending PUT requests to Mobile API."""
