@@ -1,10 +1,16 @@
 """Unit tests for aiosomecomfort.device.Device."""
 
+import copy
 import datetime
 import unittest
 from unittest import mock
 
+from aiosomecomfort import AIOSomeComfort
 from aiosomecomfort.device import Device
+from aiosomecomfort.exceptions import APIError, UnexpectedResponse
+
+MARKER = "reply-marker"
+NOT_OBJECTS = ([], [1], [MARKER], "", "x", MARKER, 0, 5, True, False)
 
 
 def _make_device(equipment_output_status, has_fan=False, fan_is_running=False):
@@ -162,6 +168,81 @@ class TestRefreshGetData(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(client.get_data.await_count, 2)
         self.assertTrue(device.has_live_data)
+
+
+class TestReplyIsNotAnObject(unittest.IsolatedAsyncioTestCase):
+    """A reply that isn't a JSON object raises one of the library's own errors."""
+
+    async def test_refresh_raises_unexpected_response(self):
+        """Lists, strings, numbers and booleans: one ERROR line, no GetData request."""
+        for reply in NOT_OBJECTS:
+            with self.subTest(reply=reply):
+                device, client = _make_refresh_device(reply, {})
+                with (
+                    self.assertLogs("somecomfort", "ERROR") as logs,
+                    self.assertRaises(UnexpectedResponse) as caught,
+                ):
+                    await device.refresh()
+                self.assertEqual(
+                    [record.getMessage() for record in logs.records],
+                    ["API reply for device 10 is not a JSON object"],
+                )
+                self.assertNotIn(MARKER, str(caught.exception))
+                client.get_data.assert_not_awaited()
+                self.assertFalse(device.has_live_data)
+
+    async def _live_device(self):
+        """A device after one good refresh, and its stored state."""
+        device, client = _make_refresh_device(_live_thermostat_reply(), {})
+        await device.refresh()
+        self.assertTrue(device.has_live_data)
+        device._last_refresh = 1
+        return device, client, self._state(device)
+
+    def _state(self, device):
+        return copy.deepcopy(
+            (device._data, device._alive, device._commslost, device._last_refresh)
+        )
+
+    async def test_refresh_keeps_the_last_good_data(self):
+        """After a good refresh, a list reply changes nothing but has_live_data."""
+        device, client, before = await self._live_device()
+        client.get_thermostat_data.return_value = []
+        with self.assertRaises(UnexpectedResponse):
+            await device.refresh()
+        self.assertEqual(self._state(device), before)
+        self.assertFalse(device.has_live_data)
+
+    async def test_refresh_still_accepts_null(self):
+        """A null reply doesn't raise: the data is kept, but isn't live."""
+        device, client, before = await self._live_device()
+        client.get_thermostat_data.return_value = None
+        await device.refresh()
+        self.assertEqual(self._state(device), before)
+        self.assertFalse(device.has_live_data)
+
+    async def test_discovery_from_a_saved_list_raises_unexpected_response(self):
+        """discover() passes the error on, so callers can catch it."""
+        client = AIOSomeComfort("user", "pass")
+        client.get_thermostat_data = mock.AsyncMock(return_value=[])
+        saved = [{"LocationID": 1, "Devices": [{"DeviceID": 10}]}]
+        with self.assertRaises(UnexpectedResponse):
+            await client.discover(location_list=saved)
+
+    async def _set(self, reply):
+        client = AIOSomeComfort("user", "pass")
+        client._post_json = mock.AsyncMock(return_value=reply)
+        await client.set_thermostat_settings(10, {"HeatSetpoint": 20})
+
+    async def test_settings_raise_api_error(self):
+        """Settings are rejected for a non-object, null or unsuccessful reply."""
+        for reply in (*NOT_OBJECTS, None, {}, {"success": 0}):
+            with self.subTest(reply=reply), self.assertRaises(APIError):
+                await self._set(reply)
+
+    async def test_settings_accept_a_successful_reply(self):
+        """success 1 is accepted."""
+        await self._set({"success": 1})
 
 
 if __name__ == "__main__":

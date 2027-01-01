@@ -466,7 +466,7 @@ class AIOSomeComfort(object):
         url = f"{self._baseurl}/portal/Device/SubmitControlScreenChanges"
         result = await self._post_json(url, json=data)
         _LOG.debug("Received setting response %s", _logsafe.loggable(result))
-        if result is None or result.get("success") != 1:
+        if not isinstance(result, dict) or result.get("success") != 1:
             raise APIError("API rejected thermostat settings")
 
     @_convert_errors
