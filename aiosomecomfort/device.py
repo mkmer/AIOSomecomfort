@@ -81,7 +81,7 @@ class Device(object):
             self._alive = data.get("deviceLive")
             self._commslost = data.get("communicationLost")
             self._data = data.get("latestData")
-            if live and (
+            if data.get("success") and (
                 not self._gdata_fetched
                 or self._gdata.get("Humidifier")
                 or self._gdata.get("Dehumidifier")

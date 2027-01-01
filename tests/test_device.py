@@ -122,7 +122,7 @@ class TestRefreshGetData(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(device.has_dehumidifier)
 
     async def test_failed_thermostat_reply_skips_gdata(self):
-        """A non-live CheckDataSession reply should not fire a wasted GetData call."""
+        """A failed CheckDataSession reply should not fire a wasted GetData call."""
         failed_reply = {
             "success": False,
             "deviceLive": False,
@@ -135,6 +135,17 @@ class TestRefreshGetData(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(client.get_thermostat_data.await_count, 1)
         self.assertEqual(client.get_data.await_count, 0)
+        self.assertFalse(device.has_live_data)
+
+    async def test_success_without_ui_data_still_fetches_gdata_once(self):
+        """A successful CheckDataSession reply without uiData still fetches GetData once."""
+        minimal_reply = {"success": True, "latestData": {}}
+        device, client = _make_refresh_device(minimal_reply, {})
+
+        await device.refresh()
+        await device.refresh()
+
+        self.assertEqual(client.get_data.await_count, 1)
         self.assertFalse(device.has_live_data)
 
     async def test_gdata_error_retries_on_next_refresh(self):
