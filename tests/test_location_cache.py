@@ -589,7 +589,7 @@ class TestHasLiveDataAfterAFailure(PortalTestCase):
         """A good CheckDataSession reply, then GetData fails: not live."""
         await self.within_watchdog(self.client.discover())
         device = self.client.default_device
-        device._gdata = {}  # so refresh() asks for GetData again
+        device._gdata_fetched = False  # so refresh() asks for GetData again
 
         async def unauthorized(_device_id):
             raise UnauthorizedError("401")

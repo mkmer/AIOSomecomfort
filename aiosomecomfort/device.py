@@ -38,6 +38,7 @@ class Device(object):
         self._location = location
         self._data = {}
         self._gdata = {}
+        self._gdata_fetched = False
         self._last_refresh = 0
         self._deviceid = None
         self._macid = None
@@ -81,12 +82,14 @@ class Device(object):
             self._alive = data.get("deviceLive")
             self._commslost = data.get("communicationLost")
             self._data = data.get("latestData")
-            if (
-                not self._gdata
+            if data.get("success") and (
+                not self._gdata_fetched
                 or self._gdata.get("Humidifier")
                 or self._gdata.get("Dehumidifier")
             ):
-                self._gdata = await self._client.get_data(self.deviceid)
+                gdata = await self._client.get_data(self.deviceid)
+                self._gdata = gdata if isinstance(gdata, dict) else {}
+                self._gdata_fetched = True
             self._last_refresh = time.time()
         # Last, so a refresh that raises anywhere above is never live.
         self._live_reply = live
