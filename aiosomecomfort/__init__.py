@@ -163,9 +163,10 @@ class AIOSomeComfort(object):
         component, causing the cookie to be stored under the wrong scope.
         """
         cookies = resp.cookies
-        summary = _logsafe.cookies(resp, AUTH_COOKIE)
-        if summary is not None:
-            _LOG.debug("Cookies in response: %s", summary)
+        if _LOG.isEnabledFor(logging.DEBUG):
+            summary = _logsafe.cookies(resp, AUTH_COOKIE)
+            if summary is not None:
+                _LOG.debug("Cookies in response: %s", summary)
         if AUTH_COOKIE in cookies:
             cookies[AUTH_COOKIE]["expires"] = ""
             self._session.cookie_jar.update_cookies(
@@ -197,7 +198,10 @@ class AIOSomeComfort(object):
         resp = await self._session.post(
             url, data=body, timeout=self._timeout, headers=self._headers
         )
-        _LOG.debug("Login Response %s", await resp.text())
+        if _LOG.isEnabledFor(logging.DEBUG):
+            _LOG.debug("Login Response %s", await resp.text())
+        else:
+            resp.release()
         # The TRUEHOME cookie is malformed in some way - need to clear the expiration to make it work with AIOhttp
         self._update_auth_cookie(resp)
 
@@ -250,7 +254,10 @@ class AIOSomeComfort(object):
         resp = await self._session.post(
             url, timeout=self._timeout, headers=self._headers
         )
-        _LOG.debug("LogOff Response %s", await resp.text())
+        if _LOG.isEnabledFor(logging.DEBUG):
+            _LOG.debug("LogOff Response %s", await resp.text())
+        else:
+            resp.release()
 
     async def _request_json(self, method: str, *args, **kwargs) -> str | None:
         if "timeout" not in kwargs:
@@ -265,10 +272,11 @@ class AIOSomeComfort(object):
         self._update_auth_cookie(resp)
 
         req = _logsafe.safe_path(args[0])
-        summary = _logsafe.describe(method, req, resp)
-        _LOG.debug(
-            "request json response %s with payload %s", summary, await resp.text()
-        )
+        if _LOG.isEnabledFor(logging.DEBUG):
+            summary = _logsafe.describe(method, req, resp)
+            _LOG.debug(
+                "request json response %s with payload %s", summary, await resp.text()
+            )
         if resp.status == 200 and (
             resp.content_type in ["application/json", "application/octet-stream"]
         ):
@@ -278,14 +286,17 @@ class AIOSomeComfort(object):
             return resp
 
         if resp.status == 401:
+            resp.release()
             _LOG.error("401 Error at update (Key expired?).")
             raise UnauthorizedError("401 Error at update (Key Expired?).")
 
         if resp.status == 403:
+            resp.release()
             _LOG.error("403 Error at update (Key expired?).")
             raise UnauthorizedError("403 Error at update (Key Expired?).")
 
         if resp.status in [500, 502, 503] or len(resp.history) > 0:
+            resp.release()
             _LOG.error(
                 "Service Unavailable %s, %s.", resp.status, _logsafe.redirects(resp)
             )
@@ -293,9 +304,13 @@ class AIOSomeComfort(object):
 
         # Some other non 200 status or 200 but not json.
         _LOG.info("API returned %s from %s request", resp.status, req)
-        _LOG.debug(
-            "request json response %s with payload %s", summary, await resp.text()
-        )
+        if _LOG.isEnabledFor(logging.DEBUG):
+            summary = _logsafe.describe(method, req, resp)
+            _LOG.debug(
+                "request json response %s with payload %s", summary, await resp.text()
+            )
+        else:
+            resp.release()
         raise UnexpectedResponse(f"API returned {resp.status}, {req}")
 
     async def _get_json(self, *args, **kwargs) -> str | None:
