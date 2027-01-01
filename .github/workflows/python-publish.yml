@@ -37,5 +37,7 @@ jobs:
         pip install build
     - name: Build package
       run: python -m build
+      env:
+        PACKAGE_VERSION: ${{ github.event.release.tag_name || '' }}
     - name: Publish package
       uses: pypa/gh-action-pypi-publish@release/v1
