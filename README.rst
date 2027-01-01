@@ -2,8 +2,29 @@
 Client for Honeywell Thermostats
 ================================
 
-**NOTE:** This is for the US model and website. Be aware that EU models are different!
-An AsyincIO version based on https://github.com/kk7ds/somecomfort.git
+**NOTE:** This is for the US model and website (`mytotalconnectcomfort.com`). Be aware that EU models are different!
+An AsyncIO version based on https://github.com/kk7ds/somecomfort.git, backed by the Total Connect Comfort Mobile WebApi so all locations and devices can be discovered and refreshed in a single request.
+
+Python API
+----------
+
+::
+
+  import aiohttp
+  import aiosomecomfort
+
+  async with aiohttp.ClientSession() as session:
+      client = aiosomecomfort.AIOSomeComfort(username, password, session=session)
+      await client.login()
+      await client.discover()          # fetches all locations and devices in 1 request
+
+      for location in client.locations_by_id.values():
+          for device in location.devices_by_id.values():
+              print(device.name, device.current_temperature, device.system_mode)
+
+      await client.refresh()           # batch-refreshes all devices in 1 request
+      # await device.refresh()         # or refresh a single device directly
+      await client.logoff()
 
 Installing
 ----------
