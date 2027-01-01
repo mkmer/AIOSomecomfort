@@ -40,3 +40,10 @@ class UnexpectedResponse(SomeComfortError):
 
 class UnauthorizedError(SomeComfortError):
     """Unauthroized response from SomeComfort."""
+
+
+class IncompleteLocationList(UnexpectedResponse):
+    """The location list is malformed, or may go past the last page fetched.
+
+    Unlike a passing portal error, asking again won't fix it.
+    """
