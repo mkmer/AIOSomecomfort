@@ -22,6 +22,7 @@ from yarl import URL
 from aiosomecomfort import (
     AUTH_COOKIE,
     AIOSomeComfort,
+    APIError,
     AuthError,
     ConnectionError,
     UnexpectedResponse,
@@ -419,22 +420,22 @@ class TestOctetStream(LogSecretsTestCase):
         return device
 
     async def test_refresh_logs_no_cookie(self):
-        """refresh() still fails on the raw reply, as before, but logs no cookie."""
+        """refresh() refuses the raw reply, with no cookie in the log or the error."""
         self.routes[("GET", "/portal/Device/CheckDataSession/1")] = self.octet
-        with self.assertRaises(AttributeError):
+        with self.assertRaises(UnexpectedResponse) as caught:
             await self.device().refresh()
-        self.assert_no_marker(*self.cookie_markers())
+        self.assert_no_marker(*self.cookie_markers(), extra=str(caught.exception))
         self.assertIn(
             "DEBUG Refresh data <response 200 application/octet-stream>",
             self.records.lines,
         )
 
     async def test_thermostat_settings_log_no_cookie(self):
-        """set_thermostat_settings() still fails on the raw reply, but logs no cookie."""
+        """set_thermostat_settings() refuses the raw reply, and logs no cookie."""
         self.routes[("POST", "/portal/Device/SubmitControlScreenChanges")] = self.octet
-        with self.assertRaises(AttributeError):
+        with self.assertRaises(APIError) as caught:
             await self.client.set_thermostat_settings(1, {"HeatSetpoint": 20})
-        self.assert_no_marker(*self.cookie_markers())
+        self.assert_no_marker(*self.cookie_markers(), extra=str(caught.exception))
         self.assertIn(
             "DEBUG Received setting response <response 200 application/octet-stream>",
             self.records.lines,

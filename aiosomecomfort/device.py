@@ -67,6 +67,10 @@ class Device(object):
         data = await self._client.get_thermostat_data(self.deviceid)
         if _LOG.isEnabledFor(logging.DEBUG):
             _LOG.debug("Refresh data %s", _logsafe.loggable(data))
+        # Checked before anything is stored, so the last good data is kept.
+        if data is not None and not isinstance(data, dict):
+            _LOG.error("API reply for device %s is not a JSON object", self.deviceid)
+            raise UnexpectedResponse("The thermostat reply is not a JSON object.")
         latest = data.get("latestData") if isinstance(data, dict) else None
         live = (
             isinstance(data, dict)
