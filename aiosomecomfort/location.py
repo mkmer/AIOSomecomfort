@@ -1,5 +1,8 @@
 from __future__ import annotations
+import asyncio
 from .device import Device
+
+DEFAULT_DISCOVER_CONCURRENCY = 3
 
 
 class Location(object):
@@ -11,14 +14,25 @@ class Location(object):
         self._locationid = "unknown"
 
     @classmethod
-    async def from_api_response(cls, client, api_response) -> Location:
+    async def from_api_response(
+        cls,
+        client,
+        api_response,
+        *,
+        semaphore: asyncio.Semaphore | None = None,
+    ) -> Location:
         """Process a response from the API."""
         self = cls(client)
         self._locationid = api_response["LocationID"]
         devices = api_response["Devices"]
-        _devices = [
-            await Device.from_location_response(client, self, dev) for dev in devices
-        ]
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(DEFAULT_DISCOVER_CONCURRENCY)
+
+        async def _load_device(dev):
+            async with semaphore:
+                return await Device.from_location_response(client, self, dev)
+
+        _devices = await asyncio.gather(*(_load_device(dev) for dev in devices))
         self._devices = {dev.deviceid: dev for dev in _devices}
         return self
 

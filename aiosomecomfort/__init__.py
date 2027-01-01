@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 import copy
 import datetime
 import functools
@@ -7,7 +8,7 @@ import urllib.parse as urllib
 import aiohttp
 from yarl import URL
 from . import _logsafe
-from .location import Location
+from .location import DEFAULT_DISCOVER_CONCURRENCY, Location
 from .exceptions import *
 
 
@@ -456,7 +457,11 @@ class AIOSomeComfort(object):
 
     @_convert_errors
     async def discover(
-        self, location_list: list | None = None, *, replace: bool = False
+        self,
+        location_list: list | None = None,
+        *,
+        replace: bool = False,
+        max_concurrency: int = DEFAULT_DISCOVER_CONCURRENCY,
     ) -> None:
         """Discover devices on the account.
 
@@ -466,30 +471,44 @@ class AIOSomeComfort(object):
         ``replace``, the result replaces locations from earlier calls once the
         call succeeds, as a new client's discovery would; ``location_list``
         says whether it was complete.  Without it, found locations are added
-        to the current ones, as before.  Concurrent calls on one client are
+        to the current ones, as before.  Device refreshes run concurrently up
+        to ``max_concurrency`` at a time.  Concurrent calls on one client are
         not coordinated: each adds or replaces what it found when it ends.
         """
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1")
         replacement = {}
         if location_list is None:
             raw_locations, complete = await self._fetch_location_pages()
         else:
             raw_locations, complete = normalize_location_list(location_list)
-        built = []
-        for raw_location in raw_locations:
+        semaphore = asyncio.Semaphore(max_concurrency)
+
+        async def _build_location(raw_location):
             try:
-                location = await Location.from_api_response(self, raw_location)
+                return await Location.from_api_response(
+                    self, raw_location, semaphore=semaphore
+                )
             except KeyError as ex:
                 _LOG.exception(
                     "Failed to process location `%s`: missing %s element",
                     raw_location.get("LocationID", "unknown"),
                     ex.args[0],
                 )
+                return None
+
+        results = await asyncio.gather(
+            *(_build_location(raw_location) for raw_location in raw_locations)
+        )
+        built = []
+        for raw_location, location in zip(raw_locations, results):
+            if location is None:
                 complete = False
-            else:
-                # Without replace, add to whatever is current, as before.
-                target = replacement if replace else self._locations
-                target[location.locationid] = location
-                built.append(raw_location)
+                continue
+            # Without replace, add to whatever is current, as before.
+            target = replacement if replace else self._locations
+            target[location.locationid] = location
+            built.append(raw_location)
         if replace:
             self._locations = replacement
         entries, built_complete = normalize_location_list(built)
