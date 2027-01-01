@@ -1,10 +1,8 @@
-"""Log-safe summaries of portal responses.
+"""Log-safe summaries of TCC Mobile API responses.
 
-The portal's session cookie arrives in a ``Set-Cookie`` header, and aiohttp's
-``repr`` of a response, its ``cookies`` and its redirect ``history`` all print
-that header with its value. Log lines use these summaries instead: every part of
-one is a fixed string or a number, so nothing the server sends (a cookie, a
-header, a redirect path, a device ID in a URL) reaches a log record.
+Log lines use these summaries instead of raw response objects or URLs so that
+session tokens, credentials, redirect targets, and device/user IDs in URLs
+never reach a log record.
 
 Response bodies are not covered: some DEBUG lines still print them, and they
 carry account and device details.
@@ -20,19 +18,18 @@ from yarl import URL
 # The paths the library requests, with IDs as "{id}". Any other path is "<unlisted>".
 _PATHS = frozenset(
     {
-        "/portal",
-        "/portal/Account/LogOff",
-        "/portal/Location/GetLocationListData/",
-        "/portal/Device/SubmitControlScreenChanges",
-        "/portal/Device/Menu/Humidifier",
-        "/portal/Device/Menu/Dehumidifier",
-        "/portal/Device/Menu/GetData",
-        "/portal/Device/CheckDataSession/{id}",
-        "/portal/Device/Menu/GetHumData/{id}",
-        "/portal/Device/Menu/GetDehumData/{id}",
+        "/WebApi/api/Session",
+        "/WebApi/api/locations",
+        "/WebApi/api/devices/{id}",
+        "/WebApi/api/devices/{id}/thermostat/changeableValues",
+        "/WebApi/api/devices/{id}/fan/changeableValues",
+        "/WebApi/api/devices/{id}/humidifier",
+        "/WebApi/api/devices/{id}/humidifier/changeableValues",
+        "/WebApi/api/devices/{id}/dehumidifier",
+        "/WebApi/api/devices/{id}/dehumidifier/changeableValues",
     }
 )
-_ID_SEGMENT = re.compile(r"/[^/]+$")
+_DEVICE_ID_SEGMENT = re.compile(r"^(/WebApi/api/devices/)[^/]+(/.*)?$")
 _CONTENT_TYPES = frozenset(
     {"application/json", "application/octet-stream", "text/html", "text/plain"}
 )
@@ -43,8 +40,12 @@ def safe_path(url) -> str:
     path = URL(str(url)).path
     if path in _PATHS:
         return path
-    template = _ID_SEGMENT.sub("/{id}", path)
-    return template if template in _PATHS else "<unlisted>"
+    match = _DEVICE_ID_SEGMENT.match(path)
+    if match:
+        template = f"{match.group(1)}{{id}}{match.group(2) or ''}"
+        if template in _PATHS:
+            return template
+    return "<unlisted>"
 
 
 def _content_type(resp: aiohttp.ClientResponse) -> str:
@@ -60,7 +61,7 @@ def redirects(resp: aiohttp.ClientResponse) -> str:
 
 
 def describe(method: str, path: str, resp: aiohttp.ClientResponse) -> str:
-    """``GET /portal/Device/CheckDataSession/{id} -> 200 application/json``.
+    """``GET /WebApi/api/devices/{id} -> 200 application/json``.
 
     ``path`` is the request's ``safe_path()``.
     """
@@ -68,24 +69,6 @@ def describe(method: str, path: str, resp: aiohttp.ClientResponse) -> str:
     if resp.history:
         text += f" ({redirects(resp)})"
     return text
-
-
-def cookies(resp: aiohttp.ClientResponse, auth_cookie: str) -> str | None:
-    """The auth cookie's state and a count of the others, never a name or value."""
-    received = resp.cookies
-    if not received:
-        return None
-    if auth_cookie in received:
-        state = (
-            "auth cookie set" if received[auth_cookie].value else "auth cookie empty"
-        )
-        others = len(received) - 1
-    else:
-        state = "no auth cookie"
-        others = len(received)
-    if others:
-        state += f", {others} other" + ("s" if others > 1 else "")
-    return state
 
 
 def loggable(result):

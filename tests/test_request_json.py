@@ -40,7 +40,7 @@ class TestRequestJsonDebugGuard(unittest.IsolatedAsyncioTestCase):
         client = AIOSomeComfort("user", "pass", session=session)
 
         result = await client._get_json(
-            "https://mytotalconnectcomfort.com/portal/Device/CheckDataSession/10"
+            "https://mytotalconnectcomfort.com/WebApi/api/devices/10"
         )
 
         self.assertEqual(result, {"ok": True})
@@ -56,11 +56,11 @@ class TestRequestJsonDebugGuard(unittest.IsolatedAsyncioTestCase):
         client = AIOSomeComfort("user", "pass", session=session)
 
         result = await client._get_json(
-            "https://mytotalconnectcomfort.com/portal/Device/CheckDataSession/10"
+            "https://mytotalconnectcomfort.com/WebApi/api/devices/10"
         )
 
         self.assertEqual(result, {"ok": True})
-        resp.text.assert_awaited_once()
+        resp.text.assert_not_awaited()
         resp.json.assert_awaited_once()
 
     async def test_releases_response_on_401_when_debug_disabled(self):
@@ -73,7 +73,7 @@ class TestRequestJsonDebugGuard(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(UnauthorizedError):
             await client._get_json(
-                "https://mytotalconnectcomfort.com/portal/Device/CheckDataSession/10"
+                "https://mytotalconnectcomfort.com/WebApi/api/devices/10"
             )
 
         resp.text.assert_not_awaited()
@@ -89,7 +89,7 @@ class TestRequestJsonDebugGuard(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(UnexpectedResponse):
             await client._get_json(
-                "https://mytotalconnectcomfort.com/portal/Device/CheckDataSession/10"
+                "https://mytotalconnectcomfort.com/WebApi/api/devices/10"
             )
 
         resp.text.assert_not_awaited()

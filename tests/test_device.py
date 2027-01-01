@@ -1,46 +1,81 @@
-"""Unit tests for aiosomecomfort.device.Device."""
+"""Unit tests for aiosomecomfort.device.Device (TCC Mobile API)."""
 
-import copy
 import datetime
 import unittest
 from unittest import mock
 
-from aiosomecomfort import AIOSomeComfort
 from aiosomecomfort.device import Device
-from aiosomecomfort.exceptions import APIError, UnexpectedResponse
-
-MARKER = "reply-marker"
-NOT_OBJECTS = ([], [1], [MARKER], "", "x", MARKER, 0, 5, True, False)
+from aiosomecomfort.exceptions import APIError, SomeComfortError, UnexpectedResponse
 
 
-def _make_device(equipment_output_status, has_fan=False, fan_is_running=False):
-    """Build a Device with a minimal _data payload for property testing."""
-    device = Device(client=None, location=None)
-    device._data = {
-        "uiData": {"EquipmentOutputStatus": equipment_output_status},
-        "hasFan": has_fan,
-        "fanData": {"fanIsRunning": fan_is_running},
+def _sample_device_payload(
+    *,
+    equipment_output_status="Off",
+    fan_running=False,
+    fan_mode="Auto",
+    mode="Heat",
+    status="Scheduled",
+    next_time="2000-01-01T14:00:00",
+    heat_sp=68.0,
+    cool_sp=76.0,
+    deadband=0.0,
+    units="Fahrenheit",
+    humidifier=None,
+    dehumidifier=None,
+):
+    payload = {
+        "deviceID": 1001,
+        "macID": "00D02D000001",
+        "name": "Living Room",
+        "isAlive": True,
+        "thermostat": {
+            "units": units,
+            "indoorTemperature": 68.0,
+            "outdoorTemperature": 37.0,
+            "outdoorTemperatureAvailable": True,
+            "outdoorHumidity": 81.0,
+            "outdootHumidityAvailable": True,
+            "indoorHumidity": 38.0,
+            "indoorHumidityStatus": "Measured",
+            "allowedModes": ["Cool", "Heat", "Off", "Auto"],
+            "deadband": deadband,
+            "minHeatSetpoint": 40.0,
+            "maxHeatSetpoint": 76.0,
+            "minCoolSetpoint": 75.0,
+            "maxCoolSetpoint": 99.0,
+            "changeableValues": {
+                "mode": mode,
+                "heatSetpoint": {"value": heat_sp},
+                "coolSetpoint": {"value": cool_sp},
+                "status": status,
+                "nextTime": next_time,
+                "vacationHoldDays": 0,
+            },
+            "equipmentOutputStatus": equipment_output_status,
+        },
+        "fan": {
+            "allowedModes": ["Auto", "On", "Circulate", "FollowSchedule"],
+            "changeableValues": {"mode": fan_mode},
+            "fanRunning": fan_running,
+        },
+        "drEvents": [],
     }
-    return device
+    if humidifier is not None:
+        payload["humidifier"] = humidifier
+    if dehumidifier is not None:
+        payload["dehumidifier"] = dehumidifier
+    return payload
 
 
-def _live_thermostat_reply():
-    return {
-        "success": True,
-        "deviceLive": True,
-        "communicationLost": False,
-        "latestData": {"uiData": {"DispTemperature": 70}},
-    }
-
-
-def _make_refresh_device(thermostat_reply, gdata_reply):
-    """Build a Device wired to an async mock client for refresh() tests."""
+def _make_device(**kwargs):
     client = mock.MagicMock()
     client.next_login = datetime.datetime(2000, 1, 1, tzinfo=datetime.timezone.utc)
-    client.get_thermostat_data = mock.AsyncMock(return_value=thermostat_reply)
-    client.get_data = mock.AsyncMock(return_value=gdata_reply)
-    device = Device(client=client, location=None)
-    device._deviceid = 10
+    client.get_device_data = mock.AsyncMock(return_value=_sample_device_payload(**kwargs))
+    client.set_thermostat_changeable_values = mock.AsyncMock()
+    client.set_fan_changeable_values = mock.AsyncMock()
+    client.set_humidifier_changeable_values = mock.AsyncMock()
+    client.set_dehumidifier_changeable_values = mock.AsyncMock()
+    device = Device.from_api_data(client, None, _sample_device_payload(**kwargs))
     return device, client
 
 
@@ -48,201 +83,172 @@ class TestEquipmentOutputStatus(unittest.TestCase):
     """Tests for the equipment_output_status property."""
 
     def test_never_reported_returns_none(self):
-        """A raw value of None (never reported) should return None, not "off"."""
-        device = _make_device(None)
+        device, _ = _make_device(equipment_output_status=None)
         self.assertIsNone(device.equipment_output_status)
 
     def test_genuine_idle_returns_off(self):
-        """A raw value of 0 (genuinely idle) should still return "off"."""
-        device = _make_device(0)
+        device, _ = _make_device(equipment_output_status="Off")
         self.assertEqual(device.equipment_output_status, "off")
 
     def test_never_reported_with_fan_returns_fan(self):
-        """A running fan is a known state even when the raw value is None."""
-        device = _make_device(None, has_fan=True, fan_is_running=True)
+        device, _ = _make_device(equipment_output_status=None, fan_running=True)
         self.assertEqual(device.equipment_output_status, "fan")
 
     def test_idle_with_fan_returns_fan(self):
-        """A running fan while idle (raw 0) returns "fan"."""
-        device = _make_device(0, has_fan=True, fan_is_running=True)
+        device, _ = _make_device(equipment_output_status="Off", fan_running=True)
         self.assertEqual(device.equipment_output_status, "fan")
 
     def test_heating(self):
-        """A raw value of 1 maps to "heat"."""
-        device = _make_device(1)
+        device, _ = _make_device(equipment_output_status="Heating")
         self.assertEqual(device.equipment_output_status, "heat")
 
     def test_cooling(self):
-        """A raw value of 2 maps to "cool"."""
-        device = _make_device(2)
+        device, _ = _make_device(equipment_output_status="Cooling")
         self.assertEqual(device.equipment_output_status, "cool")
 
 
-class TestRefreshGetData(unittest.IsolatedAsyncioTestCase):
-    """Tests for Menu/GetData polling behavior inside Device.refresh()."""
+class TestDeviceProperties(unittest.TestCase):
+    """Tests for telemetry, modes, holds, and units parsed from Mobile API payloads."""
 
-    async def test_empty_gdata_fetched_only_once(self):
-        """An empty {} GetData reply should not trigger GetData on subsequent polls."""
-        device, client = _make_refresh_device(_live_thermostat_reply(), {})
-
-        await device.refresh()
-        await device.refresh()
-
-        self.assertEqual(client.get_thermostat_data.await_count, 2)
-        self.assertEqual(client.get_data.await_count, 1)
-        self.assertFalse(device.has_humidifier)
-        self.assertFalse(device.has_dehumidifier)
+    def test_telemetry_and_units(self):
+        device, _ = _make_device()
         self.assertTrue(device.has_live_data)
+        self.assertTrue(device.is_alive)
+        self.assertEqual(device.deviceid, 1001)
+        self.assertEqual(device.mac_address, "00D02D000001")
+        self.assertEqual(device.name, "Living Room")
+        self.assertEqual(device.temperature_unit, "F")
+        self.assertEqual(device.current_temperature, 68.0)
+        self.assertEqual(device.current_humidity, 38.0)
+        self.assertEqual(device.outdoor_temperature, 37.0)
+        self.assertEqual(device.outdoor_humidity, 81.0)
+        self.assertEqual(device.system_mode, "heat")
+        self.assertEqual(device.fan_mode, "auto")
+        self.assertFalse(device.fan_running)
+        self.assertEqual(device.setpoint_heat, 68.0)
+        self.assertEqual(device.setpoint_cool, 76.0)
+        self.assertFalse(device.hold_heat)
+        self.assertFalse(device.hold_cool)
 
-    async def test_none_gdata_fetched_only_once(self):
-        """A None GetData reply normalizes to {} and is not re-fetched."""
-        device, client = _make_refresh_device(_live_thermostat_reply(), None)
+    def test_celsius_unit(self):
+        device, _ = _make_device(units="Celsius")
+        self.assertEqual(device.temperature_unit, "C")
 
-        await device.refresh()
-        await device.refresh()
+    def test_hold_states(self):
+        perm, _ = _make_device(status="Hold")
+        self.assertTrue(perm.hold_heat)
+        self.assertTrue(perm.hold_cool)
 
-        self.assertEqual(client.get_data.await_count, 1)
-        self.assertEqual(device.raw_data, {})
-        self.assertFalse(device.has_humidifier)
+        temp, _ = _make_device(status="Temporary", next_time="2000-01-01T14:30:00")
+        self.assertEqual(temp.hold_heat, datetime.time(14, 30))
 
-    async def test_humidifier_keeps_refreshing_gdata(self):
-        """Devices with a Humidifier still refresh GetData on every poll."""
-        gdata = {"Humidifier": {"Mode": 1, "Setpoint": 40}}
-        device, client = _make_refresh_device(_live_thermostat_reply(), gdata)
+        sched, _ = _make_device(status="Scheduled")
+        self.assertFalse(sched.hold_heat)
 
-        await device.refresh()
-        await device.refresh()
-
-        self.assertEqual(client.get_data.await_count, 2)
-        self.assertTrue(device.has_humidifier)
-
-    async def test_dehumidifier_keeps_refreshing_gdata(self):
-        """Devices with a Dehumidifier still refresh GetData on every poll."""
-        gdata = {"Dehumidifier": {"Mode": 1, "Setpoint": 55}}
-        device, client = _make_refresh_device(_live_thermostat_reply(), gdata)
-
-        await device.refresh()
-        await device.refresh()
-
-        self.assertEqual(client.get_data.await_count, 2)
-        self.assertTrue(device.has_dehumidifier)
-
-    async def test_failed_thermostat_reply_skips_gdata(self):
-        """A failed CheckDataSession reply should not fire a wasted GetData call."""
-        failed_reply = {
-            "success": False,
-            "deviceLive": False,
-            "communicationLost": True,
-            "latestData": {},
-        }
-        device, client = _make_refresh_device(failed_reply, {})
-
-        await device.refresh()
-
-        self.assertEqual(client.get_thermostat_data.await_count, 1)
-        self.assertEqual(client.get_data.await_count, 0)
-        self.assertFalse(device.has_live_data)
-
-    async def test_success_without_ui_data_still_fetches_gdata_once(self):
-        """A successful CheckDataSession reply without uiData still fetches GetData once."""
-        minimal_reply = {"success": True, "latestData": {}}
-        device, client = _make_refresh_device(minimal_reply, {})
-
-        await device.refresh()
-        await device.refresh()
-
-        self.assertEqual(client.get_data.await_count, 1)
-        self.assertFalse(device.has_live_data)
-
-    async def test_gdata_error_retries_on_next_refresh(self):
-        """If GetData raises on the first refresh, the next refresh retries it."""
-        device, client = _make_refresh_device(_live_thermostat_reply(), {})
-        client.get_data.side_effect = [RuntimeError("boom"), {}]
-
-        with self.assertRaises(RuntimeError):
-            await device.refresh()
-        self.assertFalse(device.has_live_data)
-
-        await device.refresh()
-        await device.refresh()
-
-        self.assertEqual(client.get_data.await_count, 2)
-        self.assertTrue(device.has_live_data)
-
-
-class TestReplyIsNotAnObject(unittest.IsolatedAsyncioTestCase):
-    """A reply that isn't a JSON object raises one of the library's own errors."""
-
-    async def test_refresh_raises_unexpected_response(self):
-        """Lists, strings, numbers and booleans: one ERROR line, no GetData request."""
-        for reply in NOT_OBJECTS:
-            with self.subTest(reply=reply):
-                device, client = _make_refresh_device(reply, {})
-                with (
-                    self.assertLogs("somecomfort", "ERROR") as logs,
-                    self.assertRaises(UnexpectedResponse) as caught,
-                ):
-                    await device.refresh()
-                self.assertEqual(
-                    [record.getMessage() for record in logs.records],
-                    ["API reply for device 10 is not a JSON object"],
-                )
-                self.assertNotIn(MARKER, str(caught.exception))
-                client.get_data.assert_not_awaited()
-                self.assertFalse(device.has_live_data)
-
-    async def _live_device(self):
-        """A device after one good refresh, and its stored state."""
-        device, client = _make_refresh_device(_live_thermostat_reply(), {})
-        await device.refresh()
-        self.assertTrue(device.has_live_data)
-        device._last_refresh = 1
-        return device, client, self._state(device)
-
-    def _state(self, device):
-        return copy.deepcopy(
-            (device._data, device._alive, device._commslost, device._last_refresh)
+    def test_humidifier_and_dehumidifier_properties(self):
+        device, _ = _make_device(
+            humidifier={
+                "upperLimit": 60,
+                "lowerLimit": 15,
+                "changeableValues": {"mode": "Auto", "setpoint": 40},
+            },
+            dehumidifier={
+                "upperLimit": 70,
+                "lowerLimit": 35,
+                "changeableValues": {"mode": "Off", "setpoint": 55},
+            },
         )
+        self.assertTrue(device.has_humidifier)
+        self.assertEqual(device.humidifier_upper_limit, 60)
+        self.assertEqual(device.humidifier_lower_limit, 15)
+        self.assertEqual(device.humidifier_setpoint, 40)
+        self.assertEqual(device.humidifier_mode, 1)
 
-    async def test_refresh_keeps_the_last_good_data(self):
-        """After a good refresh, a list reply changes nothing but has_live_data."""
-        device, client, before = await self._live_device()
-        client.get_thermostat_data.return_value = []
-        with self.assertRaises(UnexpectedResponse):
-            await device.refresh()
-        self.assertEqual(self._state(device), before)
-        self.assertFalse(device.has_live_data)
+        self.assertTrue(device.has_dehumidifier)
+        self.assertEqual(device.dehumidifier_upper_limit, 70)
+        self.assertEqual(device.dehumidifier_lower_limit, 35)
+        self.assertEqual(device.dehumidifier_setpoint, 55)
+        self.assertEqual(device.dehumidifier_mode, 0)
 
-    async def test_refresh_still_accepts_null(self):
-        """A null reply doesn't raise: the data is kept, but isn't live."""
-        device, client, before = await self._live_device()
-        client.get_thermostat_data.return_value = None
-        await device.refresh()
-        self.assertEqual(self._state(device), before)
-        self.assertFalse(device.has_live_data)
 
-    async def test_discovery_from_a_saved_list_raises_unexpected_response(self):
-        """discover() passes the error on, so callers can catch it."""
-        client = AIOSomeComfort("user", "pass")
-        client.get_thermostat_data = mock.AsyncMock(return_value=[])
-        saved = [{"LocationID": 1, "Devices": [{"DeviceID": 10}]}]
-        with self.assertRaises(UnexpectedResponse):
-            await client.discover(location_list=saved)
+class TestDeviceControls(unittest.IsolatedAsyncioTestCase):
+    """Tests for async control setters sending PUT requests to Mobile API."""
 
-    async def _set(self, reply):
-        client = AIOSomeComfort("user", "pass")
-        client._post_json = mock.AsyncMock(return_value=reply)
-        await client.set_thermostat_settings(10, {"HeatSetpoint": 20})
+    async def test_set_system_mode(self):
+        device, client = _make_device(mode="Heat")
+        await device.set_system_mode("cool")
+        client.set_thermostat_changeable_values.assert_awaited_once()
+        _, payload = client.set_thermostat_changeable_values.call_args.args
+        self.assertEqual(payload["mode"], "Cool")
+        self.assertEqual(device.system_mode, "cool")
 
-    async def test_settings_raise_api_error(self):
-        """Settings are rejected for a non-object, null or unsuccessful reply."""
-        for reply in (*NOT_OBJECTS, None, {}, {"success": 0}):
-            with self.subTest(reply=reply), self.assertRaises(APIError):
-                await self._set(reply)
+    async def test_set_fan_mode(self):
+        device, client = _make_device(fan_mode="Auto")
+        await device.set_fan_mode("follow schedule")
+        client.set_fan_changeable_values.assert_awaited_once_with(
+            1001, {"mode": "FollowSchedule"}
+        )
+        self.assertEqual(device.fan_mode, "follow schedule")
 
-    async def test_settings_accept_a_successful_reply(self):
-        """success 1 is accepted."""
-        await self._set({"success": 1})
+    async def test_set_setpoint_heat_sets_temporary_hold_and_deadband(self):
+        device, client = _make_device(heat_sp=68.0, cool_sp=76.0, deadband=3.0)
+        await device.set_setpoint_heat(75.0)
+        _, payload = client.set_thermostat_changeable_values.call_args.args
+        self.assertEqual(payload["heatSetpoint"], {"value": 75.0})
+        self.assertEqual(payload["coolSetpoint"], {"value": 78.0})
+        self.assertEqual(payload["status"], "Temporary")
+        self.assertEqual(device.setpoint_heat, 75.0)
+
+    async def test_set_hold_until_time(self):
+        device, client = _make_device()
+        await device.set_hold_heat(datetime.time(16, 15), temperature=70.0)
+        _, payload = client.set_thermostat_changeable_values.call_args.args
+        self.assertEqual(payload["status"], "Temporary")
+        self.assertEqual(payload["nextTime"], "2000-01-01T16:15:00")
+        self.assertEqual(payload["heatSetpoint"], {"value": 70.0})
+
+    async def test_set_humidifier_and_dehumidifier(self):
+        device, client = _make_device(
+            humidifier={
+                "upperLimit": 60,
+                "lowerLimit": 15,
+                "changeableValues": {"mode": "Off", "setpoint": 35},
+            },
+            dehumidifier={
+                "upperLimit": 70,
+                "lowerLimit": 35,
+                "changeableValues": {"mode": "Auto", "setpoint": 55},
+            },
+        )
+        await device.set_humidifier_setpoint(43)
+        client.set_humidifier_changeable_values.assert_awaited_with(
+            1001, {"mode": "Off", "setpoint": 45}
+        )
+        await device.set_humidifier_auto()
+        self.assertEqual(device.humidifier_mode, 1)
+
+        await device.set_dehumidifier_off()
+        self.assertEqual(device.dehumidifier_mode, 0)
+        await device.set_dehumidifier_setpoint(52)
+        self.assertEqual(device.dehumidifier_setpoint, 50)
+
+    async def test_invalid_mode_raises(self):
+        device, _ = _make_device()
+        with self.assertRaises(SomeComfortError):
+            await device.set_system_mode("turbo")
+        with self.assertRaises(SomeComfortError):
+            await device.set_fan_mode("warp")
+
+    async def test_refresh_non_object_reply_raises_and_keeps_last_good_data(self):
+        """Non-dict JSON replies raise UnexpectedResponse without clobbering data."""
+        for bad_reply in ([], "ok", 123, True):
+            with self.subTest(reply=bad_reply):
+                device, client = _make_device()
+                client.get_device_data = mock.AsyncMock(return_value=bad_reply)
+                with self.assertRaises(UnexpectedResponse):
+                    await device.refresh()
+                self.assertFalse(device.has_live_data)
+                self.assertEqual(device.current_temperature, 68.0)
 
 
 if __name__ == "__main__":
