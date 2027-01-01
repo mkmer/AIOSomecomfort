@@ -172,7 +172,15 @@ class Device(object):
             if _get_ci(data, "name", "Name") is not None:
                 self._name = _get_ci(data, "name", "Name")
             self._alive = data.get("isAlive")
-            self._data = data
+            self._data = dict(data)
+            self._data.setdefault("hasFan", bool(data.get("fan")))
+            self._data.setdefault(
+                "canControlHumidification",
+                bool(
+                    _get_ci(data, "humidifier", "Humidifier")
+                    or _get_ci(data, "dehumidifier", "Dehumidifier")
+                ),
+            )
             self._last_refresh = time.time()
         self._live_reply = live
 
@@ -614,20 +622,89 @@ class Device(object):
         await self._client.set_dehumidifier_changeable_values(self.deviceid, payload)
         self._store_humidity_update("dehumidifier", payload)
 
+    def _hold_status_code(self) -> int:
+        raw_status = self._changeable.get("status")
+        status = str(raw_status).strip().lower() if raw_status is not None else ""
+        if status in ("temporary", "temporaryhold", "holduntil"):
+            return 1
+        if status in ("hold", "permanenthold", "permanent", "vacationhold"):
+            return 2
+        return 0
+
+    def _next_period_quarter_hours(self) -> int:
+        next_time = _parse_next_time(self._changeable.get("nextTime"))
+        return ((next_time.hour * 60) + next_time.minute) // 15
+
     @property
     def raw_ui_data(self) -> dict:
-        """The raw thermostat structure from the API (read-only copy)."""
-        return copy.deepcopy(self._thermostat)
+        """The raw thermostat structure with legacy uiData compatibility keys."""
+        thermostat = self._thermostat
+        data = copy.deepcopy(thermostat)
+        allowed = {
+            _SYSTEM_MODE_FROM_API.get(str(m).strip().lower(), str(m).strip().lower())
+            for m in (thermostat.get("allowedModes") or [])
+        }
+        status_code = self._hold_status_code()
+        next_period = self._next_period_quarter_hours()
+        data.update(
+            {
+                "SwitchOffAllowed": "off" in allowed,
+                "SwitchAutoAllowed": "auto" in allowed,
+                "SwitchCoolAllowed": "cool" in allowed,
+                "SwitchHeatAllowed": "heat" in allowed,
+                "SwitchEmergencyHeatAllowed": "emheat" in allowed,
+                "CoolLowerSetptLimit": thermostat.get("minCoolSetpoint"),
+                "CoolUpperSetptLimit": thermostat.get("maxCoolSetpoint"),
+                "HeatLowerSetptLimit": thermostat.get("minHeatSetpoint"),
+                "HeatUpperSetptLimit": thermostat.get("maxHeatSetpoint"),
+                "StatusHeat": status_code,
+                "StatusCool": status_code,
+                "HeatNextPeriod": next_period,
+                "CoolNextPeriod": next_period,
+                "Deadband": thermostat.get("deadband", 0.0),
+                "DispTemperature": thermostat.get("indoorTemperature"),
+                "HeatSetpoint": self.setpoint_heat,
+                "CoolSetpoint": self.setpoint_cool,
+                "DisplayUnits": self.temperature_unit,
+            }
+        )
+        return data
 
     @property
     def raw_fan_data(self) -> dict:
-        """The raw fan structure from the API (read-only copy)."""
-        return copy.deepcopy(self._fan)
+        """The raw fan structure with legacy fanData compatibility keys."""
+        fan = self._fan
+        data = copy.deepcopy(fan)
+        allowed = {
+            _FAN_MODE_FROM_API.get(str(m).strip().lower(), str(m).strip().lower())
+            for m in (fan.get("allowedModes") or [])
+        }
+        data.update(
+            {
+                "fanModeOnAllowed": "on" in allowed,
+                "fanModeAutoAllowed": "auto" in allowed,
+                "fanModeCirculateAllowed": "circulate" in allowed,
+                "fanModeFollowScheduleAllowed": "follow schedule" in allowed,
+                "fanIsRunning": self.fan_running,
+            }
+        )
+        return data
 
     @property
-    def raw_dr_data(self) -> list:
-        """The raw drEvents structure from the API (read-only copy)."""
-        return copy.deepcopy(self._data.get("drEvents") or [])
+    def raw_dr_data(self) -> dict:
+        """The active demand-response event as a dict with legacy ``Phase`` key."""
+        events = self._data.get("drEvents")
+        if isinstance(events, dict):
+            data = copy.deepcopy(events)
+            if "Phase" not in data and "phase" in data:
+                data["Phase"] = data["phase"]
+            return data
+        if isinstance(events, list) and events and isinstance(events[0], dict):
+            data = copy.deepcopy(events[0])
+            if "Phase" not in data and "phase" in data:
+                data["Phase"] = data["phase"]
+            return data
+        return {}
 
     @property
     def raw_data(self) -> dict:
