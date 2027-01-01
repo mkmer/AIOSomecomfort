@@ -44,6 +44,7 @@ class Device(object):
         self._name = None
         self._alive = None
         self._commslost = None
+        self._live_reply = False
 
     @classmethod
     async def from_location_response(cls, client, location, response) -> Device:
@@ -57,12 +58,22 @@ class Device(object):
 
     async def refresh(self) -> None:
         """Refresh the Honeywell device data."""
+        self._live_reply = False
         if self._client.next_login > datetime.datetime.now(datetime.timezone.utc):
             raise APIRateLimited(
                 f"Rate limit on login: Waiting {self._client.next_login - datetime.datetime.now(datetime.timezone.utc)}"
             )
         data = await self._client.get_thermostat_data(self.deviceid)
         _LOG.debug("Refresh data %s", _logsafe.loggable(data))
+        latest = data.get("latestData") if isinstance(data, dict) else None
+        live = (
+            isinstance(data, dict)
+            and data.get("success") in (True, 1)
+            and not isinstance(data.get("success"), float)
+            and isinstance(latest, dict)
+            and isinstance(latest.get("uiData"), dict)
+            and len(latest["uiData"]) > 0
+        )
         if data is not None:
             if not data.get("success"):
                 _LOG.error("API reported failure to query device %s", self.deviceid)
@@ -76,6 +87,22 @@ class Device(object):
             ):
                 self._gdata = await self._client.get_data(self.deviceid)
             self._last_refresh = time.time()
+        # Last, so a refresh that raises anywhere above is never live.
+        self._live_reply = live
+
+    @property
+    def has_live_data(self) -> bool:
+        """Whether the last refresh completed with a successful reply and data.
+
+        Successful means ``success`` is ``true`` (or ``1``); data means a
+        non-empty ``uiData`` block, which every thermostat reply
+        carries.  False while a refresh is under way and after one that
+        raised.  With overlapping refreshes of one device, it describes the
+        most recent one to finish.  This is the bar a thermostat on the
+        account meets during discovery.
+        It does not check individual fields, which vary with the equipment.
+        """
+        return self._live_reply
 
     @property
     def deviceid(self) -> str:
