@@ -70,12 +70,16 @@ class TestLocationRequestTimeout(unittest.IsolatedAsyncioTestCase):
         self.assertLess(elapsed, 2.5)
 
     async def test_every_location_page_gets_the_client_timeout(self):
-        """All four location pages are requested with the configured timeout."""
+        """All four location pages are requested with the configured timeout.
 
-        async def empty(request):
-            return web.json_response([])
+        Every page has a location, so paging doesn't stop at an empty page.
+        """
 
-        client = await self._make_client(await self._start_server(empty), 12.34)
+        async def full(request):
+            location = {"LocationID": int(request.query["page"]), "Devices": []}
+            return web.json_response([location])
+
+        client = await self._make_client(await self._start_server(full), 12.34)
 
         with mock.patch.object(
             client._session, "post", wraps=client._session.post

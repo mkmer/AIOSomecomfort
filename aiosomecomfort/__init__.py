@@ -262,7 +262,12 @@ class AIOSomeComfort(object):
                 )
 
             if resp.content_type == "application/json":
-                json_responses.extend(await resp.json())
+                page_locations = await resp.json()
+                # Pages are contiguous: the first empty page is the last one.
+                # Only an empty list ends paging; a malformed page does not.
+                if page_locations == []:
+                    break
+                json_responses.extend(page_locations)
 
         if len(json_responses) > 0:
             return json_responses
