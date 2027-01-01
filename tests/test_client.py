@@ -70,14 +70,15 @@ class TestLocationRequestTimeout(unittest.IsolatedAsyncioTestCase):
         self.assertLess(elapsed, 2.5)
 
     async def test_every_location_page_gets_the_client_timeout(self):
-        """All four location pages are requested with the configured timeout.
+        """Every location page is requested with the configured timeout.
 
-        Every page has a location, so paging doesn't stop at an empty page.
+        Pages 1 to 4 have a location, so paging goes on to the empty page 5.
         """
 
         async def full(request):
-            location = {"LocationID": int(request.query["page"]), "Devices": []}
-            return web.json_response([location])
+            page = int(request.query["page"])
+            location = {"LocationID": page, "Devices": []}
+            return web.json_response([location] if page <= 4 else [])
 
         client = await self._make_client(await self._start_server(full), 12.34)
 
@@ -86,10 +87,10 @@ class TestLocationRequestTimeout(unittest.IsolatedAsyncioTestCase):
         ) as post:
             await client.discover()
 
-        self.assertEqual(post.call_count, 4)
+        self.assertEqual(post.call_count, 5)
         self.assertEqual(
             [call.kwargs["params"]["page"] for call in post.call_args_list],
-            [1, 2, 3, 4],
+            [1, 2, 3, 4, 5],
         )
         for call in post.call_args_list:
             self.assertEqual(call.kwargs["timeout"], 12.34)

@@ -412,12 +412,29 @@ class TestLocationListSnapshot(PortalTestCase):
                     sorted(self.client.locations_by_id), [2] if replace else [1, 2]
                 )
 
-    async def test_four_full_pages_make_it_none(self):
-        """Four pages, none empty: there may be more, so nothing to save."""
-        self.pages = [[_location(n, _device(n * 10))] for n in range(1, 5)]
+    async def test_a_list_past_four_pages_can_be_saved(self):
+        """Five pages, then an empty one: all of it is offered for saving."""
+        self.pages = [[_location(n, _device(n * 10))] for n in range(1, 6)]
         await self.within_watchdog(self.client.discover())
-        self.assertEqual(sorted(self.client.locations_by_id), [1, 2, 3, 4])
+        self.assertEqual(
+            [entry["LocationID"] for entry in self.client.location_list],
+            [1, 2, 3, 4, 5],
+        )
+
+    async def test_twenty_full_pages_make_it_none(self):
+        """Twenty pages, none empty: there may be more, so nothing to save."""
+        self.pages = [[_location(n, _device(n * 10))] for n in range(1, 21)]
+        await self.within_watchdog(self.client.discover())
+        self.assertEqual(sorted(self.client.locations_by_id), list(range(1, 21)))
         self.assertIsNone(self.client.location_list)
+
+    async def test_invalid_json_still_fails_discovery(self):
+        """A JSON page that can't be parsed raises the decoding error, as today."""
+        self.page_responses[1] = lambda: web.Response(
+            text="[", content_type="application/json"
+        )
+        with self.assertRaises(ValueError):
+            await self.within_watchdog(self.client.discover())
 
     async def test_an_object_page_makes_it_none(self):
         """A JSON object page adds nothing, as today, and marks the list incomplete."""
@@ -677,10 +694,10 @@ class TestGetLocationList(PortalTestCase):
         with self.assertRaises(SomeComfortConnectionError):
             await self.within_watchdog(self.client.get_location_list())
 
-    async def test_four_full_pages_raise(self):
-        """A list that may go past page 4 is never taken for the inventory."""
-        self.pages = [[_location(n, _device(n * 10))] for n in range(1, 5)]
-        with self.assertRaises(IncompleteLocationList):
+    async def test_twenty_full_pages_raise(self):
+        """A list that may go past page 20 is never taken for the inventory."""
+        self.pages = [[_location(n, _device(n * 10))] for n in range(1, 21)]
+        with self.assertRaisesRegex(IncompleteLocationList, "past page 20"):
             await self.within_watchdog(self.client.get_location_list())
 
     async def test_only_lasting_problems_are_incomplete_lists(self):

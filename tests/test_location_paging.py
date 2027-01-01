@@ -16,6 +16,11 @@ def _location(location_id):
     return {"LocationID": location_id, "Devices": []}
 
 
+def _html():
+    """A page that isn't JSON."""
+    return web.Response(text="<html>", content_type="text/html")
+
+
 class TestLocationPaging(unittest.IsolatedAsyncioTestCase):
     """Discovery against a local portal that serves a configured list of pages."""
 
@@ -35,11 +40,11 @@ class TestLocationPaging(unittest.IsolatedAsyncioTestCase):
         self.client._baseurl = f"http://127.0.0.1:{runner.addresses[0][1]}"
 
     async def _page(self, request):
-        """Serve the configured page, or [] past the end of the list."""
+        """Serve the configured page (JSON, or a callable), or [] past the end."""
         page = int(request.query["page"])
         self.requested.append(page)
         body = self.pages[page - 1] if page <= len(self.pages) else []
-        return web.json_response(body)
+        return body() if callable(body) else web.json_response(body)
 
     async def _discover(self):
         await asyncio.wait_for(self.client.discover(), WATCHDOG_SECONDS)
@@ -58,12 +63,44 @@ class TestLocationPaging(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requested, [1, 2, 3])
         self.assertEqual(sorted(self.client.locations_by_id), [1, 2])
 
-    async def test_four_full_pages_still_stop_at_the_cap(self):
-        """Locations on all four pages → pages 1 to 4; page 5 is never asked for."""
+    async def test_more_than_four_pages_are_all_found(self):
+        """Locations on pages 1 to 5, then [] → pages 1 to 6, all five locations."""
         self.pages = [[_location(n)] for n in range(1, 6)]
         await self._discover()
-        self.assertEqual(self.requested, [1, 2, 3, 4])
-        self.assertEqual(sorted(self.client.locations_by_id), [1, 2, 3, 4])
+        self.assertEqual(self.requested, [1, 2, 3, 4, 5, 6])
+        self.assertEqual(sorted(self.client.locations_by_id), [1, 2, 3, 4, 5])
+
+    async def test_paging_stops_at_page_20(self):
+        """Locations on 21 pages → pages 1 to 20; page 21 is never asked for."""
+        self.pages = [[_location(n)] for n in range(1, 22)]
+        await self._discover()
+        self.assertEqual(self.requested, list(range(1, 21)))
+        self.assertEqual(sorted(self.client.locations_by_id), list(range(1, 21)))
+
+    async def test_a_portal_with_no_usable_page_gets_four_requests(self):
+        """The same non-list answer to every page → pages 1 to 4, as before."""
+        for answer in (_html, {}, {"error": "busy"}):
+            with self.subTest(answer=answer):
+                self.requested.clear()
+                self.pages = [answer] * 20
+                await asyncio.wait_for(self.client._get_locations(), WATCHDOG_SECONDS)
+                self.assertEqual(self.requested, [1, 2, 3, 4])
+
+    async def test_a_bad_page_after_good_ones_ends_paging(self):
+        """Locations, then non-list pages from 4 or 5 on → stop there, keep them all."""
+        cases = [(3, _html), (3, {})]
+        cases += [(4, answer) for answer in (_html, {}, {"error": "busy"}, None)]
+        for good, answer in cases:
+            with self.subTest(good=good, answer=answer):
+                self.requested.clear()
+                self.client._locations.clear()
+                self.pages = [[_location(n)] for n in range(1, good + 1)]
+                self.pages += [answer] * 20
+                await self._discover()
+                self.assertEqual(self.requested, list(range(1, good + 2)))
+                self.assertEqual(
+                    sorted(self.client.locations_by_id), list(range(1, good + 1))
+                )
 
     async def test_empty_first_page_finds_nothing(self):
         """[] on page 1 → only page 1 is asked for, and no location is found."""
