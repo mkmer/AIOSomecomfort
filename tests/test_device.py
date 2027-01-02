@@ -81,9 +81,10 @@ class TestEquipmentOutputStatus(unittest.TestCase):
 class TestRefreshGetData(unittest.IsolatedAsyncioTestCase):
     """Tests for Menu/GetData polling behavior inside Device.refresh()."""
 
-    async def test_empty_gdata_fetched_only_once(self):
-        """An empty {} GetData reply should not trigger GetData on subsequent polls."""
-        device, client = _make_refresh_device(_live_thermostat_reply(), {})
+    async def test_non_empty_gdata_without_humidity_fetched_only_once(self):
+        """A non-empty GetData reply without humidifier/dehumidifier is fetched once."""
+        no_iaq = {"Humidifier": None, "Dehumidifier": None}
+        device, client = _make_refresh_device(_live_thermostat_reply(), no_iaq)
 
         await device.refresh()
         await device.refresh()
@@ -94,16 +95,84 @@ class TestRefreshGetData(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(device.has_dehumidifier)
         self.assertTrue(device.has_live_data)
 
-    async def test_none_gdata_fetched_only_once(self):
-        """A None GetData reply normalizes to {} and is not re-fetched."""
-        device, client = _make_refresh_device(_live_thermostat_reply(), None)
+    async def test_empty_gdata_retried_on_next_poll(self):
+        """An empty {} GetData reply leaves _gdata_fetched unset so the next poll retries."""
+        device, client = _make_refresh_device(_live_thermostat_reply(), {})
+        client.get_data.side_effect = [
+            {},
+            {"Humidifier": {"Mode": 1, "Setpoint": 40}},
+        ]
 
         await device.refresh()
-        await device.refresh()
-
-        self.assertEqual(client.get_data.await_count, 1)
-        self.assertEqual(device.raw_data, {})
         self.assertFalse(device.has_humidifier)
+        await device.refresh()
+
+        self.assertEqual(client.get_data.await_count, 2)
+        self.assertTrue(device.has_humidifier)
+        self.assertEqual(device.humidifier_mode, 1)
+        self.assertEqual(device.humidifier_setpoint, 40)
+
+    async def test_none_gdata_retried_on_next_poll(self):
+        """A JSON null (None) GetData reply is retried until a non-empty dict arrives."""
+        no_iaq = {"Humidifier": None, "Dehumidifier": None}
+        device, client = _make_refresh_device(_live_thermostat_reply(), None)
+        client.get_data.side_effect = [None, no_iaq]
+
+        await device.refresh()
+        self.assertEqual(device.raw_data, {})
+        await device.refresh()
+        await device.refresh()
+
+        self.assertEqual(client.get_data.await_count, 2)
+        self.assertFalse(device.has_humidifier)
+
+    async def test_empty_or_null_gdata_preserves_known_humidifier_and_recovers(self):
+        """Transient {} or null GetData replies keep known humidifier data and retry."""
+        initial = {"Humidifier": {"Mode": 1, "Setpoint": 40}}
+        recovered = {"Humidifier": {"Mode": 0, "Setpoint": 45}}
+        device, client = _make_refresh_device(_live_thermostat_reply(), initial)
+        client.get_data.side_effect = [initial, {}, None, recovered]
+
+        await device.refresh()
+        self.assertEqual(device.humidifier_mode, 1)
+        self.assertEqual(device.humidifier_setpoint, 40)
+
+        await device.refresh()
+        self.assertTrue(device.has_humidifier)
+        self.assertEqual(device.humidifier_mode, 1)
+        self.assertEqual(device.humidifier_setpoint, 40)
+
+        await device.refresh()
+        self.assertTrue(device.has_humidifier)
+        self.assertEqual(device.humidifier_mode, 1)
+        self.assertEqual(device.humidifier_setpoint, 40)
+
+        await device.refresh()
+        self.assertEqual(client.get_data.await_count, 4)
+        self.assertEqual(device.humidifier_mode, 0)
+        self.assertEqual(device.humidifier_setpoint, 45)
+
+    async def test_empty_or_null_gdata_preserves_known_dehumidifier_and_recovers(self):
+        """Transient {} or null GetData replies keep known dehumidifier data and retry."""
+        initial = {"Dehumidifier": {"Mode": 1, "Setpoint": 55}}
+        recovered = {"Dehumidifier": {"Mode": 0, "Setpoint": 50}}
+        device, client = _make_refresh_device(_live_thermostat_reply(), initial)
+        client.get_data.side_effect = [initial, {}, None, recovered]
+
+        await device.refresh()
+        await device.refresh()
+        self.assertTrue(device.has_dehumidifier)
+        self.assertEqual(device.dehumidifier_mode, 1)
+        self.assertEqual(device.dehumidifier_setpoint, 55)
+
+        await device.refresh()
+        self.assertEqual(device.dehumidifier_mode, 1)
+        self.assertEqual(device.dehumidifier_setpoint, 55)
+
+        await device.refresh()
+        self.assertEqual(client.get_data.await_count, 4)
+        self.assertEqual(device.dehumidifier_mode, 0)
+        self.assertEqual(device.dehumidifier_setpoint, 50)
 
     async def test_humidifier_keeps_refreshing_gdata(self):
         """Devices with a Humidifier still refresh GetData on every poll."""
@@ -146,7 +215,8 @@ class TestRefreshGetData(unittest.IsolatedAsyncioTestCase):
     async def test_success_without_ui_data_still_fetches_gdata_once(self):
         """A successful CheckDataSession reply without uiData still fetches GetData once."""
         minimal_reply = {"success": True, "latestData": {}}
-        device, client = _make_refresh_device(minimal_reply, {})
+        no_iaq = {"Humidifier": None, "Dehumidifier": None}
+        device, client = _make_refresh_device(minimal_reply, no_iaq)
 
         await device.refresh()
         await device.refresh()
@@ -156,8 +226,9 @@ class TestRefreshGetData(unittest.IsolatedAsyncioTestCase):
 
     async def test_gdata_error_retries_on_next_refresh(self):
         """If GetData raises on the first refresh, the next refresh retries it."""
-        device, client = _make_refresh_device(_live_thermostat_reply(), {})
-        client.get_data.side_effect = [RuntimeError("boom"), {}]
+        no_iaq = {"Humidifier": None, "Dehumidifier": None}
+        device, client = _make_refresh_device(_live_thermostat_reply(), no_iaq)
+        client.get_data.side_effect = [RuntimeError("boom"), no_iaq]
 
         with self.assertRaises(RuntimeError):
             await device.refresh()

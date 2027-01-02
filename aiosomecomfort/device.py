@@ -92,8 +92,9 @@ class Device(object):
                 or self._gdata.get("Dehumidifier")
             ):
                 gdata = await self._client.get_data(self.deviceid)
-                self._gdata = gdata if isinstance(gdata, dict) else {}
-                self._gdata_fetched = True
+                if isinstance(gdata, dict) and gdata:
+                    self._gdata = gdata
+                    self._gdata_fetched = True
             self._last_refresh = time.time()
         # Last, so a refresh that raises anywhere above is never live.
         self._live_reply = live
