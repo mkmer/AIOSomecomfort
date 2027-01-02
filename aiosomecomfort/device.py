@@ -166,7 +166,7 @@ class Device(object):
         """Apply a device payload returned by /locations?allData=True or /devices/{id}."""
         thermostat = data.get("thermostat") if isinstance(data, dict) else None
         live = isinstance(data, dict) and isinstance(thermostat, dict) and len(thermostat) > 0
-        if isinstance(data, dict):
+        if live:
             if _get_ci(data, "macID", "MacID") is not None:
                 self._macid = _get_ci(data, "macID", "MacID")
             if _get_ci(data, "name", "Name") is not None:

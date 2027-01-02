@@ -286,6 +286,25 @@ class TestDeviceControls(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(device.has_live_data)
                 self.assertEqual(device.current_temperature, 68.0)
 
+    async def test_refresh_empty_or_incomplete_dict_keeps_last_good_data(self):
+        """Transient {}, None, or missing-thermostat replies keep last good data."""
+        for bad_reply in ({}, None, {"deviceID": 1001, "thermostat": {}}):
+            with self.subTest(reply=bad_reply):
+                device, client = _make_device(
+                    humidifier={
+                        "upperLimit": 60,
+                        "lowerLimit": 15,
+                        "changeableValues": {"mode": "Auto", "setpoint": 40},
+                    }
+                )
+                client.get_device_data = mock.AsyncMock(return_value=bad_reply)
+                await device.refresh()
+                self.assertFalse(device.has_live_data)
+                self.assertEqual(device.current_temperature, 68.0)
+                self.assertTrue(device.has_humidifier)
+                self.assertEqual(device.humidifier_mode, 1)
+                self.assertEqual(device.humidifier_setpoint, 40)
+
 
 if __name__ == "__main__":
     unittest.main()
